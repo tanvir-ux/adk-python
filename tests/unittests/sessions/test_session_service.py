@@ -2314,17 +2314,7 @@ async def test_append_event_same_timestamp_single_writer_not_stale(
 @pytest.mark.parametrize(
     'timestamp_increment',
     [
-        pytest.param(
-            0.0,
-            marks=pytest.mark.xfail(
-                strict=True,
-                reason=(
-                    'a same-timestamp append does not advance the database'
-                    ' stale-writer marker'
-                ),
-            ),
-            id='same_timestamp',
-        ),
+        pytest.param(0.0, id='same_timestamp'),
         pytest.param(1.0, id='increasing_timestamp'),
     ],
 )

@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 from contextlib import AsyncExitStack
 import copy
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 import logging
 from types import TracebackType
@@ -290,6 +291,25 @@ def _setup_database_schema(connection: Connection, metadata: MetaData) -> None:
   """Ensures tables and indexes declared in metadata exist."""
   metadata.create_all(bind=connection)
   _ensure_schema_indexes_exist(connection, metadata)
+
+
+def _revision_update_time(stored: datetime, candidate: datetime) -> datetime:
+  """Returns the session revision time to persist for this append.
+
+  The stale-writer marker is this timestamp. An event whose timestamp equals
+  the time already stored would leave that marker unchanged, so a session
+  loaded before this append would still match storage and its later write
+  would be accepted. Step the stored time forward by one microsecond in that
+  case. Any other event time is stored as given, which still changes the
+  marker.
+  """
+  if stored.tzinfo is None and candidate.tzinfo is not None:
+    stored = stored.replace(tzinfo=timezone.utc)
+  elif stored.tzinfo is not None and candidate.tzinfo is None:
+    stored = stored.astimezone(timezone.utc).replace(tzinfo=None)
+  if candidate != stored:
+    return candidate
+  return stored + timedelta(microseconds=1)
 
 
 def _merge_state(
@@ -1086,7 +1106,11 @@ class DatabaseSessionService(BaseSessionService):
         update_time = datetime.fromtimestamp(event.timestamp, timezone.utc)
         if self._uses_naive_datetime():
           update_time = update_time.replace(tzinfo=None)
-        storage_session.update_time = update_time
+        # A repeated event timestamp does not change the column on its own,
+        # so another writer who loaded that revision would not be rejected.
+        storage_session.update_time = _revision_update_time(
+            storage_session.update_time, update_time
+        )
         sql_session.add(schema.StorageEvent.from_event(session, event))
 
         # Read revision fields before commit. Post-commit ORM attribute access
